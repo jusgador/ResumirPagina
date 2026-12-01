@@ -1,6 +1,6 @@
 # Resumir página com IA
 
-Userscript que resume a página aberta (ou só o trecho selecionado) com **Alt+R**, pela API da **Anthropic (Claude)**, **OpenAI (GPT)**, **Google (Gemini)** ou **DeepSeek**. O resumo aparece num painel lateral com Markdown, e dá para continuar perguntando sobre a página.
+Userscript que resume a página aberta (ou só o trecho selecionado, ou o vídeo do YouTube pela transcrição) com **Alt+R**, pela API da **Anthropic (Claude)**, **OpenAI (GPT)**, **Google (Gemini)** ou **DeepSeek**. O resumo aparece num painel lateral com Markdown, e dá para continuar perguntando sobre a página.
 
 Nada aparece na página até você apertar o atalho: sem botão, sem selo.
 
@@ -53,6 +53,7 @@ As chaves ficam no armazenamento do Tampermonkey, neste navegador (fora do alcan
 |---|---|
 | Resumir a página | **Alt+R** |
 | Resumir só um trecho | selecione o texto e aperte **Alt+R** (ou **↻ Resumir** com o painel aberto) |
+| Resumir um vídeo do YouTube | **Alt+R** na página do vídeo (veja [Vídeos do YouTube](#vídeos-do-youtube)) |
 | Perguntar sobre a página | escreva no campo de baixo; **Enter** envia, **Shift+Enter** quebra a linha |
 | Parar a resposta | **■ Parar** |
 | Resumir de novo / trocar de IA | escolha o provedor na lista e clique **↻ Resumir** |
@@ -120,9 +121,25 @@ DeepSeek (`deepseek-flash`, novembro de 2026), por milhão de tokens: US$ 0,15 /
 
 Para os outros provedores, veja a página de preços de cada um.
 
+## Vídeos do YouTube
+
+Na página de um vídeo (`youtube.com/watch` ou `/live/`), o Alt+R resume a **transcrição** do vídeo, não a página:
+
+- O script clica em **Mostrar transcrição**, lê os trechos e fecha o painel de novo (se ele já estava aberto, fica aberto). Leva alguns segundos; nesse tempo o painel mostra "Lendo a transcrição do vídeo…" e **■ Parar** cancela.
+- Vão para a IA o título, o canal, a duração, a descrição (até 3.000 caracteres) e a transcrição, em parágrafos de cerca de 30 segundos, cada um com o tempo de início.
+- A instrução é própria para vídeo: resumo em tópicos na ordem do vídeo, com o tempo de cada tópico, corrigindo os erros evidentes da legenda automática. A instrução editável em ⚙ vale só para páginas.
+- Vem a transcrição no idioma que o YouTube mostra por padrão (em geral, o do vídeo).
+- Se o vídeo não tiver transcrição, ou se ela não puder ser lida, o script resume a página do vídeo (título, descrição e comentários) e avisa no rodapé.
+- Com texto selecionado, vale a seleção, como em qualquer página.
+- As perguntas depois do resumo usam a transcrição.
+
+Uma aula de 1h30 dá cerca de 80 a 100 mil caracteres. Transmissões de várias horas podem passar do limite de caracteres e ser cortadas (o painel avisa).
+
+Por que pela tela: as URLs de legenda que o player usa voltam vazias sem um token que só o próprio player gera, e a API interna da transcrição recusa pedidos de fora do player. Se o YouTube mudar a tela da transcrição, o script volta a resumir a página do vídeo até ser ajustado. Não funciona no `m.youtube.com` (versão do celular).
+
 ## O que vai para a IA
 
-- A instrução de resumo (editável em ⚙), o título e a URL da página e o texto visível.
+- A instrução de resumo (editável em ⚙), o título e a URL da página e o texto visível. Num vídeo do YouTube, a transcrição (veja acima).
 - O texto vem da área principal (`<main>`/`<article>`) quando ela concentra a maior parte do conteúdo; senão, da página inteira. Entra também o conteúdo de ShadowRoots abertos (o Reddit novo usa) e de iframes da mesma origem.
 - Ficam de fora o texto oculto, scripts, botões e campos de formulário.
 - Acima do limite de caracteres (padrão 200.000, ajustável em ⚙) o texto é cortado, e o painel avisa.

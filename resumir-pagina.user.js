@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Resumir página com IA
 // @namespace    jusgador.resumir-pagina
-// @version      0.3.0
-// @description  Alt+R resume a página aberta (ou o trecho selecionado) pela API da Anthropic, OpenAI, Gemini ou DeepSeek, num painel lateral com Markdown, temas claro/sépia/escuro, ajuste de fonte, modo leitura e perguntas sobre a página. Nada aparece na página até você apertar o atalho.
+// @version      0.4.0
+// @description  Alt+R resume a página aberta (ou o trecho selecionado, ou o vídeo do YouTube pela transcrição) pela API da Anthropic, OpenAI, Gemini ou DeepSeek, num painel lateral com Markdown, temas claro/sépia/escuro, ajuste de fonte, modo leitura e perguntas sobre a página. Nada aparece na página até você apertar o atalho.
 // @author       Ricardo
 // @license      MIT
 // @homepageURL  https://github.com/jusgador/ResumirPagina
@@ -38,6 +38,9 @@
  * - O texto vem da página já renderizada (com o seu login e o que já
  *   carregou), inclusive de ShadowRoots abertos e de iframes da mesma
  *   origem. Se houver texto selecionado, resume só a seleção.
+ * - Num vídeo do YouTube, resume a transcrição: abre o painel "Mostrar
+ *   transcrição", lê os trechos e fecha o painel. Sem transcrição, resume
+ *   a página do vídeo.
  * - As chamadas vão direto do navegador para a API do provedor, por
  *   GM_xmlhttpRequest (por isso os @connect). Não há servidor no meio.
  * - As chaves ficam no armazenamento do Tampermonkey (GM_setValue), não
@@ -89,6 +92,15 @@
         'Depois, liste os pontos principais em tópicos curtos. Preserve números, datas, nomes ' +
         'e conclusões importantes. Se a página for uma lista (feed, resultados de busca, ' +
         'fórum), agrupe os itens por assunto. Não invente nada que não esteja no texto.';
+
+    // Para vídeos do YouTube resumidos pela transcrição (no lugar da instrução acima).
+    const INSTRUCAO_VIDEO =
+        'Resuma o vídeo a partir da transcrição abaixo. Comece com uma ou duas frases dizendo do que ' +
+        'ele trata. Depois, liste os pontos principais em tópicos curtos, na ordem em que aparecem, cada ' +
+        'um com o tempo em que começa, no formato [mm:ss] ou [h:mm:ss]. Preserve números, datas, nomes e ' +
+        'conclusões importantes. A transcrição pode ter sido gerada automaticamente: corrija sem comentar ' +
+        'os erros evidentes de reconhecimento de fala quando o sentido for claro, e não invente nada que ' +
+        'não tenha sido dito.';
 
     // Níveis das perguntas sobre a página. O resumo inicial é sempre 'pagina'.
     const NIVEIS = {
@@ -298,6 +310,154 @@
             origem += ` + ${quadros.length} quadro(s)`;
         }
         return { origem, texto };
+    }
+
+    // ------------------------------------------------------------------
+    // Vídeo do YouTube: a transcrição
+    // ------------------------------------------------------------------
+    // O texto de um vídeo não está na página: está na transcrição. As URLs
+    // de legenda do player voltam vazias sem o token que só o player gera, e
+    // a API interna da transcrição recusa pedidos de fora; por isso o script
+    // faz o que o usuário faria: clica em "Mostrar transcrição", lê o painel
+    // e fecha-o de novo (se foi ele que abriu).
+
+    const SEL_TRECHO = 'transcript-segment-view-model, ytd-transcript-segment-renderer';
+    const SEL_PAINEL = 'ytd-engagement-panel-section-list-renderer';
+    const SEL_BOTAO_TRANSCRICAO = 'ytd-video-description-transcript-section-renderer button';
+    const PARAGRAFO_VIDEO = 30; // segundos de fala por parágrafo (um tempo por parágrafo)
+
+    function ehVideoYoutube() {
+        return /(^|\.)youtube\.com$/.test(location.hostname) && location.hostname !== 'm.youtube.com' &&
+            (location.pathname === '/watch' || location.pathname.startsWith('/live/'));
+    }
+
+    const esperar = (ms) => new Promise(r => setTimeout(r, ms));
+
+    // Espera até achar(): devolve o resultado, ou null se o tempo acabar ou se cancelado().
+    async function aguardar(achar, ms, cancelado) {
+        const fim = Date.now() + ms;
+        for (;;) {
+            const r = achar();
+            if (r || cancelado() || Date.now() > fim) return r || null;
+            await esperar(200);
+        }
+    }
+
+    function segundosDe(tempo) {
+        return String(tempo).split(':').reduce((s, p) => s * 60 + (Number(p) || 0), 0);
+    }
+
+    function lerTrecho(el) {
+        const tempo = el.querySelector('.ytwTranscriptSegmentViewModelTimestamp, .segment-timestamp');
+        const texto = el.querySelector('span[role="text"], .segment-text');
+        let t = texto ? texto.textContent : el.textContent;
+        let marca = tempo ? tempo.textContent.trim() : '';
+        if (!texto && marca) t = t.replace(marca, '');
+        return { tempo: /^\d+(:\d+)+$/.test(marca) ? marca : '', texto: t.replace(/\s+/g, ' ').trim() };
+    }
+
+    // Junta os trechos (de poucos segundos cada) em parágrafos com o tempo de início.
+    function montarTranscricao(trechos) {
+        const paragrafos = [];
+        let atual = null;
+        for (const { tempo, texto } of trechos) {
+            if (!texto) continue;
+            const s = tempo ? segundosDe(tempo) : null;
+            if (!atual || (s !== null && atual.inicio !== null && s - atual.inicio >= PARAGRAFO_VIDEO)) {
+                atual = { inicio: s, tempo, partes: [] };
+                paragrafos.push(atual);
+            }
+            atual.partes.push(texto);
+        }
+        return paragrafos.map(p => (p.tempo ? `[${p.tempo}] ` : '') + p.partes.join(' ')).join('\n');
+    }
+
+    function painelDaTranscricaoAberto() {
+        for (const p of document.querySelectorAll(SEL_PAINEL)) {
+            if (p.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED' && p.querySelector(SEL_TRECHO)) return p;
+        }
+        return null;
+    }
+
+    function fecharPainel(painel) {
+        const b = painel.querySelector('#visibility-button button') ||
+            [...painel.querySelectorAll('button[aria-label]')].find(x => /^(fechar|close)$/i.test(x.getAttribute('aria-label')));
+        if (b) b.click();
+    }
+
+    // A descrição recolhida (#snippet) vem cortada; a inteira só existe
+    // expandida (#expanded). Expande, lê e recolhe de novo se estava recolhida.
+    async function lerDescricao(meta) {
+        const caixa = (meta || document).querySelector('#description-inline-expander');
+        if (!caixa) return '';
+        const ler = () => [...caixa.querySelectorAll('yt-attributed-string')]
+            .map(el => limpar(el.textContent || ''))
+            .reduce((a, b) => (b.length > a.length ? b : a), '');
+        const expandir = caixa.querySelector('#expand');
+        if (caixa.hasAttribute('is-expanded') || !expandir || expandir.hidden) return ler();
+        const curta = ler();
+        expandir.click();
+        await aguardar(() => ler().length > curta.length, 1500, () => false);
+        const inteira = ler();
+        const recolher = caixa.querySelector('#collapse');
+        if (recolher && caixa.hasAttribute('is-expanded')) recolher.click();
+        return inteira;
+    }
+
+    async function dadosDoVideo() {
+        const meta = document.querySelector('ytd-watch-metadata');
+        const txt = (sel) => {
+            const el = (meta || document).querySelector(sel);
+            return el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
+        };
+        let descricao = '';
+        try { descricao = await lerDescricao(meta); } catch (e) { /* segue sem a descrição */ }
+        return {
+            titulo: txt('h1') || document.title.replace(/ - YouTube$/, ''),
+            canal: txt('ytd-channel-name a') || txt('#channel-name a'),
+            duracao: (document.querySelector('.ytp-time-duration') || {}).textContent || '',
+            descricao: descricao.length > 3000 ? descricao.slice(0, 3000) + '…' : descricao,
+        };
+    }
+
+    // Devolve { texto, origem } com a transcrição, ou { erro } se não houver.
+    async function extrairVideoYoutube(cancelado) {
+        const video = await dadosDoVideo();
+        const cabecalho = [
+            `Vídeo do YouTube: ${video.titulo}`,
+            video.canal && `Canal: ${video.canal}`,
+            video.duracao && `Duração: ${video.duracao}`,
+            video.descricao && `Descrição:\n${video.descricao}`,
+        ].filter(Boolean).join('\n');
+
+        const jaAberto = painelDaTranscricaoAberto();
+        // O botão fica na descrição, que pode carregar depois do vídeo.
+        const botao = await aguardar(() => document.querySelector(SEL_BOTAO_TRANSCRICAO), 5000, cancelado);
+        if (cancelado()) return { erro: 'cancelado' };
+        if (!botao) return { erro: 'Este vídeo não tem transcrição.' };
+        botao.click();
+
+        // Espera os trechos aparecerem e a contagem parar de crescer.
+        let painel = null;
+        let n = -1;
+        let estavel = 0;
+        const fim = Date.now() + 20000;
+        while (!cancelado() && Date.now() < fim) {
+            await esperar(250);
+            painel = painelDaTranscricaoAberto();
+            const agora = painel ? painel.querySelectorAll(SEL_TRECHO).length : 0;
+            if (agora && agora === n) { if (++estavel >= 3) break; } else estavel = 0;
+            n = agora;
+        }
+        const trechos = painel ? [...painel.querySelectorAll(SEL_TRECHO)].map(lerTrecho) : [];
+        if (painel && !jaAberto) fecharPainel(painel);
+        if (cancelado()) return { erro: 'cancelado' };
+        const transcricao = montarTranscricao(trechos);
+        if (!transcricao) return { erro: 'Não consegui ler a transcrição do vídeo.' };
+        return {
+            origem: `transcrição do vídeo${video.duracao ? ` (${video.duracao})` : ''}`,
+            texto: `${cabecalho}\n\nTranscrição:\n${transcricao}`,
+        };
     }
 
     // ------------------------------------------------------------------
@@ -1211,6 +1371,9 @@ select { padding: 3px 4px; max-width: 150px; }
             ui.info.append(h('span', { class: 'rp-alerta', text:
                 ` · texto cortado em ${cfg.maxCaracteres.toLocaleString('pt-BR')} caracteres (ajuste em ⚙)` }));
         }
+        if (estado.extracao && estado.extracao.aviso) {
+            ui.info.append(h('span', { class: 'rp-alerta', text: ' · ' + estado.extracao.aviso }));
+        }
         if (extra) ui.info.append(h('span', { class: 'rp-alerta', text: ' · ' + extra }));
     }
 
@@ -1430,12 +1593,39 @@ select { padding: 3px 4px; max-width: 150px; }
         }
     }
 
-    function iniciarResumo() {
+    async function iniciarResumo() {
         if (pedidoAtual) return;
         mostrarConfig(false);
-        const { origem, texto } = extrairPagina();
+        const url = location.href;
+        let extraido = null;
+        let aviso = '';
+        let instrucao = cfg.instrucao.trim() || INSTRUCAO_PADRAO;
+        const temSelecao = (window.getSelection() || '').toString().trim().length >= 20;
+        if (ehVideoYoutube() && !temSelecao) {
+            // Lê a transcrição; enquanto isso, "■ Parar" cancela.
+            let cancelou = false;
+            pedidoAtual = { abortar() { cancelou = true; } };
+            marcarOcupado(true);
+            estado = { url, conversa: [], extracao: null };
+            ui.conteudo.textContent = '';
+            ui.conteudo.append(h('div', { class: 'rp-vazio', text: 'Lendo a transcrição do vídeo…' }));
+            atualizarInfo();
+            let r;
+            try { r = await extrairVideoYoutube(() => cancelou || location.href !== url); }
+            catch (e) { r = { erro: 'Não consegui ler a transcrição do vídeo.' }; }
+            pedidoAtual = null;
+            marcarOcupado(false);
+            if (cancelou || location.href !== url) {
+                ui.conteudo.textContent = '';
+                ui.conteudo.append(h('div', { class: 'rp-vazio', text: 'Leitura da transcrição interrompida.' }));
+                return;
+            }
+            if (r.erro) aviso = r.erro + ' Resumi a página do vídeo (título, descrição e comentários).';
+            else { extraido = r; instrucao = INSTRUCAO_VIDEO; }
+        }
+        const { origem, texto } = extraido || extrairPagina();
         if (!texto) {
-            estado = { url: location.href, conversa: [], extracao: null };
+            estado = { url, conversa: [], extracao: null };
             ui.conteudo.textContent = '';
             ui.conteudo.append(h('div', { class: 'rp-erro', text: 'Não encontrei texto nesta página.' }));
             atualizarInfo();
@@ -1445,13 +1635,13 @@ select { padding: 3px 4px; max-width: 150px; }
         const cortado = texto.length > max;
         const usado = cortado ? texto.slice(0, max) : texto;
         const cabecalho =
-            `Título: ${document.title || '(sem título)'}\nURL: ${location.href}\n` +
+            `Título: ${document.title || '(sem título)'}\nURL: ${url}\n` +
             `Origem do texto: ${origem}${cortado ? ` (cortado: ${max} de ${texto.length} caracteres)` : ''}`;
         estado = {
-            url: location.href,
-            extracao: { origem, total: texto.length, cortado },
+            url,
+            extracao: { origem, total: texto.length, cortado, aviso },
             nivel: cfg.nivelAposResumo,
-            conversa: [{ papel: 'user', texto: `${cfg.instrucao.trim() || INSTRUCAO_PADRAO}\n\n${cabecalho}\n\n<pagina>\n${usado}\n</pagina>` }],
+            conversa: [{ papel: 'user', texto: `${instrucao}\n\n${cabecalho}\n\n<pagina>\n${usado}\n</pagina>` }],
         };
         ui.rolagem.scrollTop = 0;
         atualizarNiveis();
