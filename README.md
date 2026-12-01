@@ -127,7 +127,7 @@ Na página de um vídeo (`youtube.com/watch` ou `/live/`), o Alt+R resume a **tr
 
 - O script clica em **Mostrar transcrição**, lê os trechos e fecha o painel de novo (se ele já estava aberto, fica aberto). Leva alguns segundos; nesse tempo o painel mostra "Lendo a transcrição do vídeo…" e **■ Parar** cancela.
 - Vão para a IA o título, o canal, a duração, a descrição (até 3.000 caracteres) e a transcrição, em parágrafos de cerca de 30 segundos, cada um com o tempo de início.
-- A instrução é própria para vídeo: resumo em tópicos na ordem do vídeo, com o tempo de cada tópico, corrigindo os erros evidentes da legenda automática. A instrução editável em ⚙ vale só para páginas.
+- A instrução é própria para vídeo: um **resumo geral** de dois a quatro parágrafos que cobre o vídeo inteiro (ideias, argumentos, exemplos e conclusões), seguido dos **pontos principais** na ordem do vídeo, cada um com o tempo em que começa. Os erros evidentes da legenda automática são corrigidos. A instrução editável em ⚙ vale só para páginas.
 - Vem a transcrição no idioma que o YouTube mostra por padrão (em geral, o do vídeo).
 - Se o vídeo não tiver transcrição, ou se ela não puder ser lida, o script resume a página do vídeo (título, descrição e comentários) e avisa no rodapé.
 - Com texto selecionado, vale a seleção, como em qualquer página.
@@ -135,7 +135,7 @@ Na página de um vídeo (`youtube.com/watch` ou `/live/`), o Alt+R resume a **tr
 
 Uma aula de 1h30 dá cerca de 80 a 100 mil caracteres. Transmissões de várias horas podem passar do limite de caracteres e ser cortadas (o painel avisa).
 
-Por que pela tela: as URLs de legenda que o player usa voltam vazias sem um token que só o próprio player gera, e a API interna da transcrição recusa pedidos de fora do player. Se o YouTube mudar a tela da transcrição, o script volta a resumir a página do vídeo até ser ajustado. Não funciona no `m.youtube.com` (versão do celular).
+Por que pela tela: as URLs de legenda que o player usa voltam vazias sem um token que só o próprio player gera, e a API interna da transcrição recusa pedidos de fora do player. Se o YouTube mudar a tela da transcrição, o script volta a resumir a página do vídeo até ser ajustado. No celular, veja [Vídeos do YouTube no celular](#vídeos-do-youtube-no-celular).
 
 ## O que vai para a IA
 
@@ -171,6 +171,17 @@ A versão para celular é outro arquivo, independente: [`resumir-pagina-celular.
 **Instalar:** com o Violentmonkey no Firefox do celular, abra **[https://raw.githubusercontent.com/jusgador/ResumirPagina/main/resumir-pagina-celular.user.js](https://raw.githubusercontent.com/jusgador/ResumirPagina/main/resumir-pagina-celular.user.js)** e toque em **Instalar**. As atualizações vêm sozinhas pelo mesmo endereço, como no desktop. Quem instalou antes da 0.1.4 pelo cabo USB precisa abrir o link uma vez.
 
 Também dá para abrir pelo menu do Violentmonkey (⋮ → Extensões → Violentmonkey → *Resumir esta página*).
+
+### Vídeos do YouTube no celular
+
+O toque de 3 dedos na página de um vídeo resume a **legenda** do vídeo, com o mesmo resultado do desktop: resumo geral do vídeo inteiro e pontos principais na ordem do vídeo, com o tempo de cada um. Funciona no `m.youtube.com` e no `www.youtube.com` (modo "site para computador").
+
+O caminho é outro, porque o `m.youtube.com` não tem a tela de transcrição:
+
+- O script faz o player buscar a legenda ligando o botão **CC** por um instante, pega a URL que o player usou (só ele gera o token que ela exige) e baixa a faixa inteira. Depois o CC volta ao estado em que estava. Leva um ou dois segundos.
+- Se o vídeo ainda não começou, o botão CC não existe: o script dá play **sem som**, liga o CC, e depois pausa, volta ao ponto em que estava e devolve o som. Se o navegador não deixar o vídeo começar, o rodapé pede para dar play e tocar de novo, e o resumo sai da página do vídeo.
+- Vem a faixa que o player escolhe (em geral, a do idioma do vídeo). O título, o canal, a duração e a descrição (até 3.000 caracteres) vêm junto.
+- Sem legenda, ou se ela não puder ser lida, o script resume a página do vídeo e avisa no rodapé.
 
 O painel ocupa a área visível da tela e acompanha o teclado. Em páginas sem versão para celular, ou com zoom, ele desfaz o zoom para manter o tamanho normal. Se você trocar de app durante uma resposta, o Android pode cortar a conexão; o texto que já chegou fica na tela.
 

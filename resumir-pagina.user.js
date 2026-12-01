@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Resumir página com IA
 // @namespace    jusgador.resumir-pagina
-// @version      0.4.0
+// @version      0.4.1
 // @description  Alt+R resume a página aberta (ou o trecho selecionado, ou o vídeo do YouTube pela transcrição) pela API da Anthropic, OpenAI, Gemini ou DeepSeek, num painel lateral com Markdown, temas claro/sépia/escuro, ajuste de fonte, modo leitura e perguntas sobre a página. Nada aparece na página até você apertar o atalho.
 // @author       Ricardo
 // @license      MIT
@@ -95,12 +95,15 @@
 
     // Para vídeos do YouTube resumidos pela transcrição (no lugar da instrução acima).
     const INSTRUCAO_VIDEO =
-        'Resuma o vídeo a partir da transcrição abaixo. Comece com uma ou duas frases dizendo do que ' +
-        'ele trata. Depois, liste os pontos principais em tópicos curtos, na ordem em que aparecem, cada ' +
-        'um com o tempo em que começa, no formato [mm:ss] ou [h:mm:ss]. Preserve números, datas, nomes e ' +
-        'conclusões importantes. A transcrição pode ter sido gerada automaticamente: corrija sem comentar ' +
-        'os erros evidentes de reconhecimento de fala quando o sentido for claro, e não invente nada que ' +
-        'não tenha sido dito.';
+        'Resuma o vídeo a partir da transcrição abaixo, em duas seções. Na primeira, "Resumo geral", ' +
+        'escreva de dois a quatro parágrafos (mais para vídeos longos) que cubram o vídeo inteiro, do ' +
+        'começo ao fim, e não só a introdução: o tema e o objetivo, as principais ideias e argumentos, os ' +
+        'exemplos e casos que importam e as conclusões ou recomendações finais. Quem ler só essa seção deve ' +
+        'entender o essencial do vídeo. Na segunda, "Pontos principais", liste os assuntos na ordem em que ' +
+        'aparecem, cada um com o tempo em que começa, no formato [mm:ss] ou [h:mm:ss], e uma ou duas frases ' +
+        'sobre o que é dito. Preserve números, datas, nomes e conclusões importantes. A transcrição pode ter ' +
+        'sido gerada automaticamente: corrija sem comentar os erros evidentes de reconhecimento de fala ' +
+        'quando o sentido for claro, e não invente nada que não tenha sido dito.';
 
     // Níveis das perguntas sobre a página. O resumo inicial é sempre 'pagina'.
     const NIVEIS = {

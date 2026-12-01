@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Resumir página com IA (celular)
 // @namespace    jusgador.resumir-pagina-celular
-// @version      0.2.0
-// @description  Toque com 3 dedos para resumir a página aberta (ou o trecho selecionado) pela API da Anthropic, OpenAI, Gemini ou DeepSeek, num painel em tela cheia com Markdown, temas claro/sépia/escuro, ajuste de fonte e perguntas sobre a página. Feito para o Violentmonkey no Firefox Android. Nada aparece na página até o toque.
+// @version      0.3.0
+// @description  Toque com 3 dedos para resumir a página aberta (ou o trecho selecionado, ou o vídeo do YouTube pela legenda) pela API da Anthropic, OpenAI, Gemini ou DeepSeek, num painel em tela cheia com Markdown, temas claro/sépia/escuro, ajuste de fonte e perguntas sobre a página. Feito para o Violentmonkey no Firefox Android. Nada aparece na página até o toque.
 // @author       Ricardo
 // @license      MIT
 // @homepageURL  https://github.com/jusgador/ResumirPagina
@@ -19,6 +19,7 @@
 // @grant        GM_setValue
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @connect      api.anthropic.com
 // @connect      api.openai.com
 // @connect      generativelanguage.googleapis.com
@@ -40,6 +41,9 @@
  * - O texto vem da página já renderizada (com o seu login e o que já
  *   carregou), inclusive de ShadowRoots abertos e de iframes da mesma
  *   origem. Se houver texto selecionado, resume só a seleção.
+ * - Num vídeo do YouTube, resume a legenda: faz o player buscá-la pelos
+ *   botões dele (só ele gera o token que a URL exige), baixa a faixa
+ *   inteira e desfaz o que mudou no player. Sem legenda, resume a página.
  * - As chamadas vão direto do navegador para a API do provedor, por
  *   GM_xmlhttpRequest (por isso os @connect). Não há servidor no meio.
  * - As chaves ficam no armazenamento do Violentmonkey (GM_setValue), não
@@ -91,6 +95,18 @@
         'Depois, liste os pontos principais em tópicos curtos. Preserve números, datas, nomes ' +
         'e conclusões importantes. Se a página for uma lista (feed, resultados de busca, ' +
         'fórum), agrupe os itens por assunto. Não invente nada que não esteja no texto.';
+
+    // Para vídeos do YouTube resumidos pela legenda (no lugar da instrução acima).
+    const INSTRUCAO_VIDEO =
+        'Resuma o vídeo a partir da transcrição abaixo, em duas seções. Na primeira, "Resumo geral", ' +
+        'escreva de dois a quatro parágrafos (mais para vídeos longos) que cubram o vídeo inteiro, do ' +
+        'começo ao fim, e não só a introdução: o tema e o objetivo, as principais ideias e argumentos, os ' +
+        'exemplos e casos que importam e as conclusões ou recomendações finais. Quem ler só essa seção deve ' +
+        'entender o essencial do vídeo. Na segunda, "Pontos principais", liste os assuntos na ordem em que ' +
+        'aparecem, cada um com o tempo em que começa, no formato [mm:ss] ou [h:mm:ss], e uma ou duas frases ' +
+        'sobre o que é dito. Preserve números, datas, nomes e conclusões importantes. A transcrição pode ter ' +
+        'sido gerada automaticamente: corrija sem comentar os erros evidentes de reconhecimento de fala ' +
+        'quando o sentido for claro, e não invente nada que não tenha sido dito.';
 
     // Níveis das perguntas sobre a página. O resumo inicial é sempre 'pagina'.
     const NIVEIS = {
@@ -308,6 +324,187 @@
             origem += ` + ${quadros.length} quadro(s)`;
         }
         return { origem, texto };
+    }
+
+    // ------------------------------------------------------------------
+    // Vídeo do YouTube: a legenda
+    // ------------------------------------------------------------------
+    // O m.youtube.com não oferece a transcrição (só o site de computador).
+    // A legenda existe, mas a URL dela só responde com o token (pot) que o
+    // próprio player gera. Então o script faz o player buscar a legenda
+    // (pelo botão CC ou pelo play mudo), pega a URL assinada que ele usou,
+    // baixa a faixa inteira em JSON e desfaz o que mudou no player.
+    // Vale também no www.youtube.com (modo "site para computador").
+
+    const PARAGRAFO_VIDEO = 30; // segundos de fala por parágrafo (um tempo por parágrafo)
+
+    function ehVideoYoutube() {
+        return /(^|\.)youtube\.com$/.test(location.hostname) &&
+            (location.pathname === '/watch' || location.pathname.startsWith('/live/'));
+    }
+
+    const esperar = (ms) => new Promise(r => setTimeout(r, ms));
+
+    // Espera até achar(): devolve o resultado, ou null se o tempo acabar ou se cancelado().
+    async function aguardar(achar, ms, cancelado) {
+        const fim = Date.now() + ms;
+        for (;;) {
+            const r = achar();
+            if (r || cancelado() || Date.now() > fim) return r || null;
+            await esperar(200);
+        }
+    }
+
+    // O player é objeto da página: o que vem dele chega por cópia em JSON.
+    const janelaDaPagina = () => (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window);
+    const daPagina = (f) => { try { const v = f(); return v == null ? v : JSON.parse(JSON.stringify(v)); } catch (e) { return null; } };
+
+    function formatarTempo(segundos) {
+        const t = Math.floor(segundos);
+        const h = Math.floor(t / 3600);
+        const m = Math.floor((t % 3600) / 60);
+        const dd = (n) => String(n).padStart(2, '0');
+        return h ? `${h}:${dd(m)}:${dd(t % 60)}` : `${m}:${dd(t % 60)}`;
+    }
+
+    // URLs de legenda (já com o pot) que o player buscou para este vídeo.
+    function urlDeLegenda(nomes, idVideo) {
+        for (let i = nomes.length - 1; i >= 0; i--) {
+            const u = nomes[i];
+            if (!u.includes('/api/timedtext') || !/[?&]pot=/.test(u)) continue;
+            try { if (new URL(u).searchParams.get('v') === idVideo) return u; } catch (e) { /* segue */ }
+        }
+        return '';
+    }
+
+    // Nome da faixa que o player buscou (pela língua e pelo tipo na URL).
+    function nomeDaFaixa(faixas, u) {
+        const lingua = u.searchParams.get('tlang') || u.searchParams.get('lang') || '';
+        const auto = u.searchParams.get('kind') === 'asr';
+        const f = faixas.find(x => x.languageCode === lingua && (x.kind === 'asr') === auto);
+        const nome = f && f.name && (f.name.simpleText || (f.name.runs || []).map(r => r.text).join(''));
+        return (nome || lingua || '?') + (auto && !/autom/i.test(nome || '') ? ' (automática)' : '');
+    }
+
+    // Faz o player buscar a legenda e devolve a URL que ele usou ('' se não
+    // buscou). Pela API do player (setOption) ele não busca; pelo botão CC,
+    // sim. O botão volta ao estado em que estava (o YouTube o guarda como
+    // preferência). Se o vídeo nunca começou, o botão CC ainda não existe:
+    // o script toca o vídeo sem som (o toque de 3 dedos conta como gesto do
+    // usuário, que o navegador exige para tocar), usa o CC e depois pausa,
+    // volta ao ponto em que estava e devolve o som.
+    async function fazerPlayerBuscar(player, idVideo, vistas, cancelado) {
+        const achou = () => urlDeLegenda(vistas(), idVideo);
+        const botaoCC = () => document.querySelector('.ytmClosedCaptioningButtonButton, .ytp-subtitles-button');
+        const naoIniciado = () => [-1, 5].includes(daPagina(() => player.getPlayerState()));
+        let tocou = false;
+        let silenciou = false;
+        let tempo = 0;
+        try {
+            if (naoIniciado()) {
+                const play = document.querySelector('.ytp-large-play-button');
+                if (!play) return '';
+                tempo = daPagina(() => player.getCurrentTime()) || 0;
+                silenciou = !daPagina(() => player.isMuted());
+                if (silenciou) player.mute();
+                play.click();
+                tocou = true;
+                await aguardar(() => achou() || (!naoIniciado() && botaoCC()), 5000, cancelado);
+                if (achou() || cancelado()) return achou();
+            }
+            const cc = botaoCC();
+            if (!cc) return '';
+            const ligado = cc.getAttribute('aria-pressed') === 'true';
+            if (ligado) cc.click(); // desliga para religar: só assim ele busca de novo
+            cc.click();
+            try {
+                return await aguardar(achou, 8000, cancelado) || '';
+            } finally {
+                if (cc.isConnected && (cc.getAttribute('aria-pressed') === 'true') !== ligado) cc.click();
+            }
+        } finally {
+            if (tocou) {
+                try {
+                    player.pauseVideo();
+                    player.seekTo(tempo, true);
+                    if (silenciou) player.unMute();
+                } catch (e) { /* o player mudou; deixa como está */ }
+            }
+        }
+    }
+
+    // Junta os trechos da legenda em parágrafos com o tempo de início.
+    function montarTranscricao(eventos) {
+        const paragrafos = [];
+        let atual = null;
+        for (const ev of eventos) {
+            if (!ev.segs) continue;
+            const texto = ev.segs.map(s => s.utf8 || '').join('').replace(/\s+/g, ' ').trim();
+            if (!texto) continue;
+            const s = (ev.tStartMs || 0) / 1000;
+            if (!atual || s - atual.inicio >= PARAGRAFO_VIDEO) {
+                atual = { inicio: s, partes: [] };
+                paragrafos.push(atual);
+            }
+            atual.partes.push(texto);
+        }
+        return paragrafos.map(p => `[${formatarTempo(p.inicio)}] ${p.partes.join(' ')}`).join('\n');
+    }
+
+    // Devolve { texto, origem } com a legenda, ou { erro } se não der.
+    async function extrairVideoYoutube(cancelado) {
+        const player = janelaDaPagina().document.querySelector('#movie_player');
+        const resposta = player && daPagina(() => player.getPlayerResponse());
+        const detalhes = (resposta && resposta.videoDetails) || {};
+        const idVideo = detalhes.videoId;
+        if (!idVideo) return { erro: 'Não achei o player do vídeo.' };
+        const legendas = (resposta.captions && resposta.captions.playerCaptionsTracklistRenderer) || {};
+        const faixas = legendas.captionTracks || [];
+        if (!faixas.length) return { erro: 'Este vídeo não tem legenda.' };
+
+        // As entradas de rede do navegador guardam as URLs que o player já
+        // buscou; o observador pega as novas mesmo com o buffer cheio.
+        const novas = [];
+        let observador = null;
+        try {
+            observador = new PerformanceObserver(l => { for (const e of l.getEntries()) novas.push(e.name); });
+            observador.observe({ type: 'resource' });
+        } catch (e) { /* sem observador, fica só o buffer */ }
+        const vistas = () => performance.getEntriesByType('resource').map(e => e.name).concat(novas);
+        let url;
+        try {
+            url = urlDeLegenda(vistas(), idVideo) || await fazerPlayerBuscar(player, idVideo, vistas, cancelado);
+        } finally {
+            if (observador) observador.disconnect();
+        }
+        if (cancelado()) return { erro: 'cancelado' };
+        if (!url) return { erro: 'O player não carregou a legenda (dê play no vídeo e tente de novo).' };
+
+        const u = new URL(url);
+        u.searchParams.set('fmt', 'json3');
+        let eventos = [];
+        try {
+            const r = await fetch(u.href, { credentials: 'include' });
+            eventos = (await r.json()).events || [];
+        } catch (e) { /* cai no erro abaixo */ }
+        if (cancelado()) return { erro: 'cancelado' };
+        const transcricao = montarTranscricao(eventos);
+        if (!transcricao) return { erro: 'Não consegui ler a legenda do vídeo.' };
+
+        const duracao = Number(detalhes.lengthSeconds) ? formatarTempo(Number(detalhes.lengthSeconds)) : '';
+        let descricao = limpar(detalhes.shortDescription || '');
+        if (descricao.length > 3000) descricao = descricao.slice(0, 3000) + '…';
+        const cabecalho = [
+            `Vídeo do YouTube: ${detalhes.title || document.title.replace(/ - YouTube$/, '')}`,
+            detalhes.author && `Canal: ${detalhes.author}`,
+            duracao && `Duração: ${duracao}`,
+            `Legenda: ${nomeDaFaixa(faixas, u)}`,
+            descricao && `Descrição:\n${descricao}`,
+        ].filter(Boolean).join('\n');
+        return {
+            origem: `legenda do vídeo${duracao ? ` (${duracao})` : ''}`,
+            texto: `${cabecalho}\n\nTranscrição:\n${transcricao}`,
+        };
     }
 
     // ------------------------------------------------------------------
@@ -1260,6 +1457,9 @@ select { padding: 6px 6px; flex: 0 1 auto; min-width: 0; max-width: 46vw; }
             ui.info.append(h('span', { class: 'rp-alerta', text:
                 ` · texto cortado em ${cfg.maxCaracteres.toLocaleString('pt-BR')} caracteres (ajuste em ⚙)` }));
         }
+        if (estado.extracao && estado.extracao.aviso) {
+            ui.info.append(h('span', { class: 'rp-alerta', text: ' · ' + estado.extracao.aviso }));
+        }
         if (extra) ui.info.append(h('span', { class: 'rp-alerta', text: ' · ' + extra }));
     }
 
@@ -1499,12 +1699,39 @@ select { padding: 6px 6px; flex: 0 1 auto; min-width: 0; max-width: 46vw; }
         }
     }
 
-    function iniciarResumo() {
+    async function iniciarResumo() {
         if (pedidoAtual) return;
         mostrarConfig(false);
-        const { origem, texto } = extrairPagina();
+        const url = location.href;
+        let extraido = null;
+        let aviso = '';
+        let instrucao = cfg.instrucao.trim() || INSTRUCAO_PADRAO;
+        if (ehVideoYoutube() && selecaoAtual().length < 20) {
+            selecaoGuardada = '';
+            // Busca a legenda; enquanto isso, ■ cancela.
+            let cancelou = false;
+            pedidoAtual = { abortar() { cancelou = true; } };
+            marcarOcupado(true);
+            estado = { url, conversa: [], extracao: null };
+            ui.conteudo.textContent = '';
+            ui.conteudo.append(h('div', { class: 'rp-vazio', text: 'Lendo a legenda do vídeo…' }));
+            atualizarInfo();
+            let r;
+            try { r = await extrairVideoYoutube(() => cancelou || location.href !== url); }
+            catch (e) { r = { erro: 'Não consegui ler a legenda do vídeo.' }; }
+            pedidoAtual = null;
+            marcarOcupado(false);
+            if (cancelou || location.href !== url) {
+                ui.conteudo.textContent = '';
+                ui.conteudo.append(h('div', { class: 'rp-vazio', text: 'Leitura da legenda interrompida.' }));
+                return;
+            }
+            if (r.erro) aviso = r.erro + ' Resumi a página do vídeo.';
+            else { extraido = r; instrucao = INSTRUCAO_VIDEO; }
+        }
+        const { origem, texto } = extraido || extrairPagina();
         if (!texto) {
-            estado = { url: location.href, conversa: [], extracao: null };
+            estado = { url, conversa: [], extracao: null };
             ui.conteudo.textContent = '';
             ui.conteudo.append(h('div', { class: 'rp-erro', text: 'Não encontrei texto nesta página.' }));
             atualizarInfo();
@@ -1514,13 +1741,13 @@ select { padding: 6px 6px; flex: 0 1 auto; min-width: 0; max-width: 46vw; }
         const cortado = texto.length > max;
         const usado = cortado ? texto.slice(0, max) : texto;
         const cabecalho =
-            `Título: ${document.title || '(sem título)'}\nURL: ${location.href}\n` +
+            `Título: ${document.title || '(sem título)'}\nURL: ${url}\n` +
             `Origem do texto: ${origem}${cortado ? ` (cortado: ${max} de ${texto.length} caracteres)` : ''}`;
         estado = {
-            url: location.href,
-            extracao: { origem, total: texto.length, cortado },
+            url,
+            extracao: { origem, total: texto.length, cortado, aviso },
             nivel: cfg.nivelAposResumo,
-            conversa: [{ papel: 'user', texto: `${cfg.instrucao.trim() || INSTRUCAO_PADRAO}\n\n${cabecalho}\n\n<pagina>\n${usado}\n</pagina>` }],
+            conversa: [{ papel: 'user', texto: `${instrucao}\n\n${cabecalho}\n\n<pagina>\n${usado}\n</pagina>` }],
         };
         ui.rolagem.scrollTop = 0;
         atualizarNiveis();
