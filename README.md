@@ -4,6 +4,15 @@ Userscript que resume a página aberta (ou só o trecho selecionado, ou o vídeo
 
 Nada aparece na página até você apertar o atalho: sem botão, sem selo.
 
+**Instalar ou atualizar** (abra o link com o gerenciador de userscripts instalado):
+
+| Versão | Link |
+|---|---|
+| Computador (Tampermonkey) | [resumir-pagina.user.js](https://raw.githubusercontent.com/jusgador/ResumirPagina/main/resumir-pagina.user.js) |
+| Celular (Violentmonkey no Firefox Android) | [resumir-pagina-celular.user.js](https://raw.githubusercontent.com/jusgador/ResumirPagina/main/resumir-pagina-celular.user.js) |
+
+As atualizações também chegam sozinhas pelo mesmo endereço. Detalhes em [Instalação](#instalação) e [No celular](#no-celular-firefox-android).
+
 ## Por que não usar a barra lateral de IA do Firefox
 
 O chatbot da barra lateral só abre o site do Gemini (ou ChatGPT, Claude…) num painel. Para "Resumir página", o Firefox tenta extrair o texto pelo Modo Leitura. Quando a página não parece um artigo (feed do Reddit, sistemas, listas) ou o texto é grande demais, ele manda **só a URL**. A IA então tenta abrir o endereço pelos próprios servidores, e falha em sites que bloqueiam robôs ou que exigem login.
